@@ -1,8 +1,6 @@
 
-import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
@@ -24,12 +22,10 @@ class NovaApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      debugShowCheckedModeBanner: false,
       title: 'NOVA AI',
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF02040A),
-        fontFamily: 'Roboto',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: const Color(0xFF03050B),
         useMaterial3: true,
       ),
       home: const NovaHome(),
@@ -60,12 +56,14 @@ class _NovaHomeState extends State<NovaHome>
     with TickerProviderStateMixin {
   final stt.SpeechToText speech = stt.SpeechToText();
   final FlutterTts tts = FlutterTts();
+
   final TextEditingController messageController =
       TextEditingController();
-  final ScrollController scrollController =
+
+  final ScrollController chatController =
       ScrollController();
 
-  late AnimationController orbController;
+  late AnimationController ringController;
   late AnimationController pulseController;
 
   NovaMode mode = NovaMode.idle;
@@ -73,103 +71,137 @@ class _NovaHomeState extends State<NovaHome>
   bool speechReady = false;
   bool isHindi = true;
   bool showChat = false;
-  bool voiceReady = false;
+  bool isProcessing = false;
+
+  double soundLevel = 0;
 
   String status = 'SYSTEM ONLINE';
-  String currentText = 'Your personal intelligence system';
-  String selectedLanguage = 'hi-IN';
+  String currentText = 'Your personal AI assistant';
+  String languageCode = 'hi-IN';
 
-  List<NovaMessage> messages = [];
+  final List<NovaMessage> messages = [];
 
-  static const platform = MethodChannel('nova/device');
+  Color get activeColor {
+    switch (mode) {
+      case NovaMode.listening:
+        return const Color(0xFF00E5FF);
+      case NovaMode.thinking:
+        return const Color(0xFFB77AFF);
+      case NovaMode.speaking:
+        return const Color(0xFF398DFF);
+      case NovaMode.idle:
+        return const Color(0xFF19CFFF);
+    }
+  }
+
+  String get modeLabel {
+    switch (mode) {
+      case NovaMode.listening:
+        return 'LISTENING';
+      case NovaMode.thinking:
+        return 'THINKING';
+      case NovaMode.speaking:
+        return 'SPEAKING';
+      case NovaMode.idle:
+        return 'STANDBY';
+    }
+  }
 
   @override
   void initState() {
     super.initState();
 
-    orbController = AnimationController(
+    ringController = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 18),
+      duration: const Duration(seconds: 5),
     )..repeat();
 
     pulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1800),
+      duration: const Duration(milliseconds: 1100),
     )..repeat(reverse: true);
 
-    initializeAssistant();
+    initializeNova();
   }
 
-  Future<void> initializeAssistant() async {
+  Future<void> initializeNova() async {
     try {
       speechReady = await speech.initialize(
         onStatus: (value) {
           if (!mounted) return;
 
           if (value == 'notListening' &&
-              mode == NovaMode.listening) {
+              mode == NovaMode.listening &&
+              !isProcessing) {
             setMode(NovaMode.idle, 'SYSTEM ONLINE');
           }
         },
         onError: (error) {
           if (!mounted) return;
 
-          setMode(NovaMode.idle, 'VOICE UNAVAILABLE');
+          setMode(NovaMode.idle, 'VOICE ERROR');
+
+          setState(() {
+            currentText = 'Voice recognition is unavailable.';
+          });
         },
       );
 
-      await tts.setLanguage('hi-IN');
+      await tts.setLanguage(languageCode);
       await tts.setSpeechRate(0.44);
       await tts.setPitch(1.0);
       await tts.awaitSpeakCompletion(true);
 
-      await chooseNaturalVoice();
+      await selectAvailableVoice();
 
-      voiceReady = true;
-
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {});
+      }
     } catch (e) {
-      voiceReady = false;
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {
+          status = 'VOICE INITIALIZATION FAILED';
+        });
+      }
     }
   }
 
-  Future<void> chooseNaturalVoice() async {
+  Future<void> selectAvailableVoice() async {
     try {
       final voices = await tts.getVoices;
 
       if (voices is! List) return;
 
-      for (final voice in voices) {
-        if (voice is! Map) continue;
+      for (final item in voices) {
+        if (item is! Map) continue;
 
-        final name = (voice['name'] ?? '')
+        final name = (item['name'] ?? '')
             .toString()
             .toLowerCase();
 
-        final locale = (voice['locale'] ?? '')
+        final locale = (item['locale'] ?? '')
             .toString();
 
-        final isHindi = locale.startsWith('hi');
-        final isEnglish = locale.startsWith('en');
+        final matchesLanguage =
+            isHindi
+                ? locale.toLowerCase().startsWith('hi')
+                : locale.toLowerCase().startsWith('en');
 
-        final soundsMale = name.contains('male') ||
+        final soundsMale =
+            name.contains('male') ||
             name.contains('man') ||
             name.contains('masculine');
 
-        if ((isHindi && isHindi) ||
-            (isEnglish && !isHindi)) {
-          if (soundsMale) {
-            await tts.setVoice({
-              'name': voice['name'].toString(),
-              'locale': locale,
-            });
-            return;
-          }
+        if (matchesLanguage && soundsMale) {
+          await tts.setVoice({
+            'name': item['name'].toString(),
+            'locale': locale,
+          });
+          return;
         }
       }
     } catch (_) {
-      // Keep the system's default voice.
+      // The device's default voice will be used.
     }
   }
 
@@ -184,22 +216,28 @@ class _NovaHomeState extends State<NovaHome>
 
   Future<void> changeLanguage() async {
     isHindi = !isHindi;
-    selectedLanguage = isHindi ? 'hi-IN' : 'en-US';
 
-    await tts.setLanguage(selectedLanguage);
+    languageCode = isHindi ? 'hi-IN' : 'en-US';
 
-    if (mounted) {
-      setState(() {
-        currentText = isHindi
-            ? 'आपका व्यक्तिगत AI सहायक'
-            : 'Your personal intelligence system';
-      });
-    }
+    await tts.setLanguage(languageCode);
+    await selectAvailableVoice();
+
+    if (!mounted) return;
+
+    setState(() {
+      currentText = isHindi
+          ? 'आपका व्यक्तिगत AI सहायक'
+          : 'Your personal AI assistant';
+    });
   }
 
   Future<void> startListening() async {
+    if (mode == NovaMode.speaking) {
+      await tts.stop();
+    }
+
     if (!speechReady) {
-      await initializeAssistant();
+      await initializeNova();
     }
 
     if (!speechReady) {
@@ -207,7 +245,8 @@ class _NovaHomeState extends State<NovaHome>
       return;
     }
 
-    await tts.stop();
+    isProcessing = false;
+    soundLevel = 0;
 
     setMode(NovaMode.listening, 'LISTENING TO YOU');
 
@@ -217,34 +256,54 @@ class _NovaHomeState extends State<NovaHome>
           : 'I am listening...';
     });
 
-    await speech.listen(
-      localeId: selectedLanguage,
-      listenFor: const Duration(seconds: 30),
-      pauseFor: const Duration(seconds: 4),
-      onResult: (result) {
-        if (!mounted) return;
+    try {
+      await speech.listen(
+        localeId: languageCode,
+        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 4),
+        onSoundLevel: (level) {
+          if (!mounted) return;
 
-        setState(() {
-          currentText = result.recognizedWords;
-        });
+          setState(() {
+            soundLevel =
+                ((level + 2) / 12).clamp(0.0, 1.0);
+          });
+        },
+        onResult: (result) {
+          if (!mounted) return;
 
-        if (result.finalResult &&
-            result.recognizedWords.trim().isNotEmpty) {
-          processMessage(result.recognizedWords);
-        }
-      },
-    );
+          setState(() {
+            currentText = result.recognizedWords;
+          });
+
+          if (result.finalResult &&
+              result.recognizedWords.trim().isNotEmpty &&
+              !isProcessing) {
+            isProcessing = true;
+            processMessage(result.recognizedWords);
+          }
+        },
+      );
+    } catch (_) {
+      setMode(NovaMode.idle, 'VOICE ERROR');
+    }
   }
 
   Future<void> stopListening() async {
     await speech.stop();
+
+    isProcessing = false;
+    soundLevel = 0;
+
     setMode(NovaMode.idle, 'SYSTEM ONLINE');
   }
 
-  Future<void> processMessage(String text) async {
-    final command = text.trim();
+  Future<void> processMessage(String input) async {
+    final command = input.trim();
 
     if (command.isEmpty) return;
+
+    isProcessing = true;
 
     await speech.stop();
     await tts.stop();
@@ -260,18 +319,20 @@ class _NovaHomeState extends State<NovaHome>
     });
 
     await Future.delayed(
-      const Duration(milliseconds: 650),
+      const Duration(milliseconds: 500),
     );
 
-    final answer = await getLocalResponse(command);
+    final answer = await getLocalAnswer(command);
 
     addMessage(answer, false);
-    await speakResponse(answer);
+
+    await speakAnswer(answer);
+
+    isProcessing = false;
   }
 
-  Future<String> getLocalResponse(String command) async {
+  Future<String> getLocalAnswer(String command) async {
     final text = command.toLowerCase();
-
     final now = DateTime.now();
 
     if (text.contains('hello') ||
@@ -286,8 +347,8 @@ class _NovaHomeState extends State<NovaHome>
     if (text.contains('your name') ||
         text.contains('तुम्हारा नाम')) {
       return isHindi
-          ? 'मेरा नाम NOVA है। मैं आपका AI सहायक हूँ।'
-          : 'My name is NOVA. I am your personal AI assistant.';
+          ? 'मेरा नाम NOVA है। मैं आपका व्यक्तिगत सहायक हूँ।'
+          : 'My name is NOVA. I am your personal assistant.';
     }
 
     if (text.contains('time') ||
@@ -313,11 +374,23 @@ class _NovaHomeState extends State<NovaHome>
           : 'Today is $date.';
     }
 
-    if (text.contains('battery') ||
-        text.contains('बैटरी')) {
+    if (text.contains('day') ||
+        text.contains('कौन सा दिन')) {
+      const days = [
+        'Monday',
+        'Tuesday',
+        'Wednesday',
+        'Thursday',
+        'Friday',
+        'Saturday',
+        'Sunday',
+      ];
+
+      final day = days[now.weekday - 1];
+
       return isHindi
-          ? 'बैटरी की जानकारी के लिए Android battery permission और native integration जोड़ना होगा।'
-          : 'Battery information requires Android native integration.';
+          ? 'आज $day है।'
+          : 'Today is $day.';
     }
 
     if (text.contains('thank') ||
@@ -331,16 +404,38 @@ class _NovaHomeState extends State<NovaHome>
     if (text.contains('who are you') ||
         text.contains('तुम कौन हो')) {
       return isHindi
-          ? 'मैं NOVA हूँ। एक personal assistant जिसे हम आपके फोन के लिए विकसित कर रहे हैं।'
-          : 'I am NOVA, a personal assistant being developed for your phone.';
+          ? 'मैं NOVA हूँ, आपका व्यक्तिगत AI assistant।'
+          : 'I am NOVA, your personal AI assistant.';
+    }
+
+    if (text.contains('open settings') ||
+        text.contains('सेटिंग खोलो')) {
+      return isHindi
+          ? 'फोन की Settings खोलने के लिए Android native integration जोड़ना बाकी है।'
+          : 'Android native integration is needed to open phone settings.';
+    }
+
+    if (text.contains('battery') ||
+        text.contains('बैटरी')) {
+      return isHindi
+          ? 'बैटरी की जानकारी दिखाने के लिए Android integration जोड़ना होगा।'
+          : 'Android integration is needed to read battery information.';
+    }
+
+    if (text.contains('stop') ||
+        text.contains('चुप') ||
+        text.contains('बंद करो')) {
+      return isHindi
+          ? 'ठीक है। मैं तैयार हूँ।'
+          : 'Okay. I am ready.';
     }
 
     return isHindi
-        ? 'मैंने आपकी बात सुनी: $command। इस सवाल का बुद्धिमान जवाब देने के लिए मेरे local AI brain को जोड़ना बाकी है।'
-        : 'I heard you say: $command. My local AI brain still needs to be connected to answer this intelligently.';
+        ? 'मैंने आपकी बात सुनी: $command। इस सवाल का बेहतर जवाब देने के लिए NOVA के local AI model को जोड़ना बाकी है।'
+        : 'I heard you say: $command. NOVA still needs its local AI model to answer this question intelligently.';
   }
 
-  Future<void> speakResponse(String answer) async {
+  Future<void> speakAnswer(String answer) async {
     setMode(NovaMode.speaking, 'NOVA SPEAKING');
 
     setState(() {
@@ -348,15 +443,25 @@ class _NovaHomeState extends State<NovaHome>
     });
 
     try {
-      await tts.setLanguage(selectedLanguage);
+      await tts.setLanguage(languageCode);
       await tts.speak(answer);
     } catch (_) {
-      // Keep the written response visible.
+      // Keep the text response visible.
     }
 
     if (mounted) {
       setMode(NovaMode.idle, 'SYSTEM ONLINE');
     }
+  }
+
+  Future<void> sendText() async {
+    final text = messageController.text.trim();
+
+    if (text.isEmpty || isProcessing) return;
+
+    messageController.clear();
+
+    await processMessage(text);
   }
 
   void addMessage(String text, bool isUser) {
@@ -371,9 +476,9 @@ class _NovaHomeState extends State<NovaHome>
     });
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (scrollController.hasClients) {
-        scrollController.animateTo(
-          scrollController.position.maxScrollExtent,
+      if (chatController.hasClients) {
+        chatController.animateTo(
+          chatController.position.maxScrollExtent,
           duration: const Duration(milliseconds: 300),
           curve: Curves.easeOut,
         );
@@ -381,54 +486,16 @@ class _NovaHomeState extends State<NovaHome>
     });
   }
 
-  Future<void> sendText() async {
-    final text = messageController.text.trim();
-
-    if (text.isEmpty) return;
-
-    messageController.clear();
-    await processMessage(text);
-  }
-
-  Future<void> stopSpeaking() async {
-    await tts.stop();
-    setMode(NovaMode.idle, 'SYSTEM ONLINE');
-  }
-
-  Color get orbColor {
-    switch (mode) {
-      case NovaMode.listening:
-        return const Color(0xFF00E5FF);
-      case NovaMode.thinking:
-        return const Color(0xFFA36BFF);
-      case NovaMode.speaking:
-        return const Color(0xFF438CFF);
-      case NovaMode.idle:
-        return const Color(0xFF16CFFF);
-    }
-  }
-
-  String get modeName {
-    switch (mode) {
-      case NovaMode.listening:
-        return 'LISTENING';
-      case NovaMode.thinking:
-        return 'THINKING';
-      case NovaMode.speaking:
-        return 'SPEAKING';
-      case NovaMode.idle:
-        return 'STANDBY';
-    }
-  }
-
   @override
   void dispose() {
-    orbController.dispose();
+    ringController.dispose();
     pulseController.dispose();
     messageController.dispose();
-    scrollController.dispose();
+    chatController.dispose();
+
     speech.stop();
     tts.stop();
+
     super.dispose();
   }
 
@@ -441,11 +508,11 @@ class _NovaHomeState extends State<NovaHome>
             child: DecoratedBox(
               decoration: BoxDecoration(
                 gradient: RadialGradient(
-                  center: Alignment(0, -0.1),
+                  center: Alignment(0, -0.15),
                   radius: 1.1,
                   colors: [
-                    Color(0xFF101A30),
-                    Color(0xFF050913),
+                    Color(0xFF111D32),
+                    Color(0xFF070B15),
                     Color(0xFF02040A),
                   ],
                 ),
@@ -455,7 +522,7 @@ class _NovaHomeState extends State<NovaHome>
 
           Positioned.fill(
             child: CustomPaint(
-              painter: BackgroundStars(),
+              painter: NovaBackgroundPainter(),
             ),
           ),
 
@@ -467,10 +534,10 @@ class _NovaHomeState extends State<NovaHome>
                 Expanded(
                   child: showChat
                       ? buildChat()
-                      : buildMainOrb(),
+                      : buildVoiceScreen(),
                 ),
 
-                buildBottomControls(),
+                buildBottomPanel(),
               ],
             ),
           ),
@@ -481,7 +548,7 @@ class _NovaHomeState extends State<NovaHome>
 
   Widget buildHeader() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 16, 22, 5),
+      padding: const EdgeInsets.fromLTRB(22, 17, 17, 8),
       child: Row(
         children: [
           Column(
@@ -490,30 +557,34 @@ class _NovaHomeState extends State<NovaHome>
               const Text(
                 'N O V A',
                 style: TextStyle(
-                  fontSize: 21,
+                  fontSize: 22,
                   letterSpacing: 6,
                   fontWeight: FontWeight.w300,
-                  color: Colors.white,
+                  color: Color(0xFFEAF8FF),
                 ),
               ),
+
               const SizedBox(height: 5),
+
               Row(
                 children: [
                   Container(
                     width: 6,
                     height: 6,
                     decoration: const BoxDecoration(
-                      color: Color(0xFF36E7C1),
+                      color: Color(0xFF39E6B8),
                       shape: BoxShape.circle,
                     ),
                   ),
+
                   const SizedBox(width: 7),
+
                   Text(
                     status,
                     style: const TextStyle(
                       fontSize: 9,
                       letterSpacing: 2,
-                      color: Color(0xFF91B9D0),
+                      color: Color(0xFF8CB6CE),
                     ),
                   ),
                 ],
@@ -524,14 +595,16 @@ class _NovaHomeState extends State<NovaHome>
           const Spacer(),
 
           IconButton(
+            tooltip: 'Change language',
             onPressed: changeLanguage,
             icon: const Icon(
               Icons.translate_rounded,
-              color: Color(0xFF8ADFFF),
+              color: Color(0xFF8DDBFF),
             ),
           ),
 
           IconButton(
+            tooltip: 'Chat',
             onPressed: () {
               setState(() {
                 showChat = !showChat;
@@ -539,25 +612,26 @@ class _NovaHomeState extends State<NovaHome>
             },
             icon: Icon(
               showChat
-                  ? Icons.blur_on_rounded
+                  ? Icons.graphic_eq_rounded
                   : Icons.chat_bubble_outline_rounded,
-              color: const Color(0xFF8ADFFF),
+              color: const Color(0xFF8DDBFF),
             ),
           ),
 
           IconButton(
+            tooltip: 'Information',
             onPressed: () {
               showAboutDialog(
                 context: context,
                 applicationName: 'NOVA AI',
                 applicationVersion: '3.0',
                 applicationLegalese:
-                    'Personal assistant interface',
+                    'Personal voice assistant',
               );
             },
             icon: const Icon(
               Icons.more_vert,
-              color: Color(0xFF8ADFFF),
+              color: Color(0xFF8DDBFF),
             ),
           ),
         ],
@@ -565,59 +639,64 @@ class _NovaHomeState extends State<NovaHome>
     );
   }
 
-  Widget buildMainOrb() {
+  Widget buildVoiceScreen() {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         const Spacer(),
 
         SizedBox(
-          width: 360,
-          height: 370,
+          width: 340,
+          height: 340,
           child: AnimatedBuilder(
             animation: Listenable.merge([
-              orbController,
+              ringController,
               pulseController,
             ]),
             builder: (context, child) {
               return CustomPaint(
-                painter: NovaCorePainter(
-                  progress: orbController.value,
+                painter: VoiceRingPainter(
+                  progress: ringController.value,
                   pulse: pulseController.value,
-                  color: orbColor,
+                  soundLevel: soundLevel,
                   mode: mode,
+                  color: activeColor,
                 ),
               );
             },
           ),
         ),
 
-        const SizedBox(height: 12),
+        const SizedBox(height: 18),
 
         Text(
-          modeName,
+          modeLabel,
           style: TextStyle(
-            color: orbColor,
+            color: activeColor,
             fontSize: 11,
             letterSpacing: 5,
             fontWeight: FontWeight.w500,
           ),
         ),
 
-        const SizedBox(height: 16),
+        const SizedBox(height: 19),
 
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 35),
-          child: Text(
-            currentText,
-            maxLines: 3,
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Color(0xFFC4D7E7),
-              fontSize: 14,
-              height: 1.6,
-              fontWeight: FontWeight.w300,
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 250),
+            child: Text(
+              currentText,
+              key: ValueKey(currentText),
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFFC5D9E9),
+                fontSize: 14,
+                height: 1.6,
+                fontWeight: FontWeight.w300,
+              ),
             ),
           ),
         ),
@@ -631,161 +710,150 @@ class _NovaHomeState extends State<NovaHome>
     return Column(
       children: [
         Expanded(
-          child: ListView.builder(
-            controller: scrollController,
-            padding: const EdgeInsets.all(18),
-            itemCount: messages.length,
-            itemBuilder: (context, index) {
-              final message = messages[index];
-
-              return Align(
-                alignment: message.isUser
-                    ? Alignment.centerRight
-                    : Alignment.centerLeft,
-                child: Container(
-                  constraints: const BoxConstraints(
-                    maxWidth: 290,
-                  ),
-                  margin: const EdgeInsets.symmetric(
-                    vertical: 7,
-                  ),
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: message.isUser
-                        ? const Color(0xFF112B42)
-                        : const Color(0xFF101525),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: message.isUser
-                          ? const Color(0xFF226A8C)
-                          : const Color(0xFF29314C),
-                    ),
-                  ),
+          child: messages.isEmpty
+              ? const Center(
                   child: Text(
-                    message.text,
-                    style: const TextStyle(
-                      color: Color(0xFFE2F4FF),
-                      height: 1.5,
-                      fontSize: 14,
+                    'Your conversation with NOVA will appear here.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Color(0xFF8299AA),
                     ),
                   ),
-                ),
-              );
-            },
-          ),
-        ),
+                )
+              : ListView.builder(
+                  controller: chatController,
+                  padding: const EdgeInsets.all(18),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) {
+                    final item = messages[index];
 
-        if (messages.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(25),
-            child: Text(
-              'Your conversation with NOVA will appear here.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Color(0xFF71899F),
-              ),
-            ),
-          ),
+                    return Align(
+                      alignment: item.isUser
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: Container(
+                        constraints: const BoxConstraints(
+                          maxWidth: 290,
+                        ),
+                        margin: const EdgeInsets.symmetric(
+                          vertical: 7,
+                        ),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: item.isUser
+                              ? const Color(0xFF102C43)
+                              : const Color(0xFF121A2B),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: item.isUser
+                                ? const Color(0xFF23668A)
+                                : const Color(0xFF293B54),
+                          ),
+                        ),
+                        child: Text(
+                          item.text,
+                          style: const TextStyle(
+                            color: Color(0xFFE1F3FF),
+                            height: 1.5,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
       ],
     );
   }
 
-  Widget buildBottomControls() {
+  Widget buildBottomPanel() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 5, 20, 20),
       child: Column(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  height: 52,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF101927),
-                    borderRadius: BorderRadius.circular(30),
-                    border: Border.all(
-                      color: const Color(0xFF203D54),
+          Container(
+            height: 53,
+            decoration: BoxDecoration(
+              color: const Color(0xFF0D1725),
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(
+                color: const Color(0xFF234056),
+              ),
+            ),
+            child: Row(
+              children: [
+                const SizedBox(width: 18),
+
+                Expanded(
+                  child: TextField(
+                    controller: messageController,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
                     ),
-                  ),
-                  child: Row(
-                    children: [
-                      const SizedBox(width: 18),
-                      Expanded(
-                        child: TextField(
-                          controller: messageController,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: isHindi
-                                ? 'NOVA से कुछ पूछें...'
-                                : 'Ask NOVA anything...',
-                            hintStyle: const TextStyle(
-                              color: Color(0xFF738A9D),
-                              fontSize: 13,
-                            ),
-                            border: InputBorder.none,
-                          ),
-                          onSubmitted: (_) => sendText(),
-                        ),
+                    decoration: InputDecoration(
+                      hintText: isHindi
+                          ? 'NOVA से कुछ पूछें...'
+                          : 'Ask NOVA anything...',
+                      hintStyle: const TextStyle(
+                        color: Color(0xFF738A9D),
+                        fontSize: 13,
                       ),
-                      IconButton(
-                        onPressed: sendText,
-                        icon: const Icon(
-                          Icons.arrow_upward_rounded,
-                          color: Color(0xFF36D8FF),
-                        ),
-                      ),
-                    ],
+                      border: InputBorder.none,
+                    ),
+                    onSubmitted: (_) => sendText(),
                   ),
                 ),
-              ),
-            ],
+
+                IconButton(
+                  onPressed: isProcessing ? null : sendText,
+                  icon: const Icon(
+                    Icons.arrow_upward_rounded,
+                    color: Color(0xFF35D8FF),
+                  ),
+                ),
+              ],
+            ),
           ),
 
           const SizedBox(height: 18),
 
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              GestureDetector(
-                onTap: () {
-                  if (mode == NovaMode.listening) {
-                    stopListening();
-                  } else {
-                    startListening();
-                  }
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 250),
-                  width: 70,
-                  height: 70,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: const Color(0xFF0C1C2B),
-                    border: Border.all(
-                      color: orbColor,
-                      width: 1.5,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: orbColor.withOpacity(0.28),
-                        blurRadius: 28,
-                        spreadRadius: 3,
-                      ),
-                    ],
-                  ),
-                  child: Icon(
-                    mode == NovaMode.listening
-                        ? Icons.stop_rounded
-                        : Icons.mic_none_rounded,
-                    color: orbColor,
-                    size: 31,
-                  ),
+          GestureDetector(
+            onTap: () {
+              if (mode == NovaMode.listening) {
+                stopListening();
+              } else if (!isProcessing) {
+                startListening();
+              }
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 250),
+              width: 66,
+              height: 66,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: const Color(0xFF0C1B2A),
+                border: Border.all(
+                  color: activeColor,
+                  width: 1.5,
                 ),
+                boxShadow: [
+                  BoxShadow(
+                    color: activeColor.withOpacity(0.28),
+                    blurRadius: 24,
+                    spreadRadius: 2,
+                  ),
+                ],
               ),
-            ],
+              child: Icon(
+                mode == NovaMode.listening
+                    ? Icons.stop_rounded
+                    : Icons.mic_none_rounded,
+                color: activeColor,
+                size: 29,
+              ),
+            ),
           ),
 
           const SizedBox(height: 9),
@@ -806,229 +874,207 @@ class _NovaHomeState extends State<NovaHome>
   }
 }
 
-class NovaCorePainter extends CustomPainter {
+class VoiceRingPainter extends CustomPainter {
   final double progress;
   final double pulse;
-  final Color color;
+  final double soundLevel;
   final NovaMode mode;
+  final Color color;
 
-  NovaCorePainter({
+  VoiceRingPainter({
     required this.progress,
     required this.pulse,
-    required this.color,
+    required this.soundLevel,
     required this.mode,
+    required this.color,
   });
-
-  double get speed {
-    switch (mode) {
-      case NovaMode.listening:
-        return 1.7;
-      case NovaMode.thinking:
-        return 2.1;
-      case NovaMode.speaking:
-        return 1.45;
-      case NovaMode.idle:
-        return 1.0;
-    }
-  }
-
-  double distortion(double lat, double lon, double t) {
-    final a = math.sin(lon * 3 + t) *
-        math.cos(lat * 4 - t * 0.8);
-
-    final b = math.sin(lon * 5 - lat * 2 + t * 1.4);
-
-    final c = math.cos(lat * 7 + lon * 3 - t);
-
-    return 1 + (a * 0.11) + (b * 0.045) + (c * 0.025);
-  }
-
-  Offset project(
-    double lat,
-    double lon,
-    double t,
-    Size size,
-  ) {
-    final r = 116 * distortion(lat, lon, t);
-
-    final x = r * math.cos(lat) * math.sin(lon);
-    final y = r * math.sin(lat);
-    final z = r * math.cos(lat) * math.cos(lon);
-
-    final rotation = t * 0.23;
-
-    final rx = x * math.cos(rotation) -
-        z * math.sin(rotation);
-
-    final rz = x * math.sin(rotation) +
-        z * math.cos(rotation);
-
-    final perspective = 470 / (470 + rz);
-
-    return Offset(
-      size.width / 2 + rx * perspective,
-      size.height / 2 + y * perspective,
-    );
-  }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final t = progress * math.pi * 2 * speed;
-
     final center = Offset(
       size.width / 2,
       size.height / 2,
     );
 
-    final radius = 100 + pulse * 8;
+    const count = 112;
+    const innerRadius = 91.0;
 
-    final outerGlow = Paint()
-      ..color = color.withOpacity(0.12)
+    final listening = mode == NovaMode.listening;
+    final speaking = mode == NovaMode.speaking;
+    final thinking = mode == NovaMode.thinking;
+
+    final level = soundLevel.clamp(0.0, 1.0);
+
+    // Soft circular background glow.
+    final glow = Paint()
+      ..color = color.withOpacity(0.13)
       ..maskFilter = const MaskFilter.blur(
         BlurStyle.normal,
-        48,
+        28,
       );
 
-    canvas.drawCircle(center, radius, outerGlow);
+    canvas.drawCircle(
+      center,
+      110 + pulse * 5,
+      glow,
+    );
 
-    final innerGlow = Paint()
-      ..color = const Color(0xFF7849FF).withOpacity(0.07)
-      ..maskFilter = const MaskFilter.blur(
-        BlurStyle.normal,
-        30,
+    // Rotating circular equalizer bars.
+    for (int i = 0; i < count; i++) {
+      final angle = (i / count) * math.pi * 2;
+
+      final wave1 = math.sin(
+        progress * math.pi * 2 * 2.2 + i * 0.32,
       );
 
-    canvas.drawCircle(center, 65, innerGlow);
+      final wave2 = math.cos(
+        progress * math.pi * 2 * 1.5 + i * 0.19,
+      );
 
-    final mesh = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.65
-      ..color = color.withOpacity(0.48);
+      double length;
 
-    final brightMesh = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.9
-      ..color = const Color(0xFFB5EFFF).withOpacity(0.72);
-
-    // Organic horizontal mesh lines.
-    for (int i = -8; i <= 8; i++) {
-      final lat = i * 0.17;
-      final path = Path();
-
-      for (int j = 0; j <= 110; j++) {
-        final lon = j / 110 * math.pi * 2;
-        final p = project(lat, lon, t, size);
-
-        if (j == 0) {
-          path.moveTo(p.dx, p.dy);
-        } else {
-          path.lineTo(p.dx, p.dy);
-        }
+      if (listening) {
+        length = 5 +
+            (level * 57) *
+                (0.18 + wave1.abs() * 0.82);
+      } else if (speaking) {
+        length = 8 +
+            (pulse * 35) *
+                (0.25 + wave1.abs() * 0.75);
+      } else if (thinking) {
+        length = 5 +
+            wave1.abs() * 23 +
+            wave2.abs() * 7;
+      } else {
+        length = 4 +
+            wave1.abs() * 9 +
+            pulse * 3;
       }
 
-      canvas.drawPath(path, mesh);
-    }
+      final start = Offset(
+        center.dx + math.cos(angle) * innerRadius,
+        center.dy + math.sin(angle) * innerRadius,
+      );
 
-    // Organic vertical mesh lines.
-    for (int i = 0; i < 34; i++) {
-      final lon = i * math.pi / 17;
-      final path = Path();
+      final endRadius = innerRadius + length;
 
-      for (int j = 0; j <= 90; j++) {
-        final lat = -math.pi / 2 +
-            j / 90 * math.pi;
+      final end = Offset(
+        center.dx + math.cos(angle) * endRadius,
+        center.dy + math.sin(angle) * endRadius,
+      );
 
-        final p = project(lat, lon, t, size);
-
-        if (j == 0) {
-          path.moveTo(p.dx, p.dy);
-        } else {
-          path.lineTo(p.dx, p.dy);
-        }
-      }
-
-      canvas.drawPath(path, mesh);
-    }
-
-    // Fine particles.
-    final random = math.Random(2026);
-
-    for (int i = 0; i < 1900; i++) {
-      final lat =
-          (random.nextDouble() - 0.5) * math.pi;
-
-      final lon =
-          random.nextDouble() * math.pi * 2;
-
-      final p = project(lat, lon, t, size);
-
-      final flicker = 0.5 +
-          0.5 * math.sin(t * 2 + i * 0.21);
-
-      final particleColor = i % 9 == 0
-          ? const Color(0xFFCC82FF)
+      final barColor = i % 9 == 0
+          ? const Color(0xFFB67AFF)
           : i % 5 == 0
-              ? const Color(0xFF78EFFF)
+              ? const Color(0xFF73EFFF)
               : color;
 
       final paint = Paint()
-        ..color = particleColor.withOpacity(
-          0.2 + flicker.abs() * 0.7,
-        );
+        ..color = barColor.withOpacity(0.88)
+        ..strokeWidth = i % 4 == 0 ? 3.5 : 2.6
+        ..strokeCap = StrokeCap.round;
 
-      canvas.drawCircle(
-        p,
-        i % 13 == 0 ? 1.35 : 0.65,
-        paint,
-      );
+      canvas.drawLine(start, end, paint);
     }
 
-    // Bright flowing energy strands.
-    for (int i = 0; i < 7; i++) {
-      final lat = math.sin(t + i * 1.1) * 0.75;
-      final path = Path();
+    // Inner circular core.
+    final centerPaint = Paint()
+      ..color = const Color(0xFF071321);
 
-      for (int j = 0; j <= 100; j++) {
-        final lon = j / 100 * math.pi * 2;
-        final p = project(
-          lat + math.sin(lon * 2 + t) * 0.08,
-          lon,
-          t,
-          size,
-        );
+    canvas.drawCircle(center, 79, centerPaint);
 
-        if (j == 0) {
-          path.moveTo(p.dx, p.dy);
-        } else {
-          path.lineTo(p.dx, p.dy);
-        }
-      }
+    final border = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = color.withOpacity(0.65);
 
-      canvas.drawPath(path, brightMesh);
-    }
+    canvas.drawCircle(center, 79, border);
+
+    final innerBorder = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.7
+      ..color = const Color(0xFF8D68FF).withOpacity(0.5);
+
+    canvas.drawCircle(center, 68, innerBorder);
+
+    // NOVA title.
+    final title = TextPainter(
+      text: const TextSpan(
+        text: 'NOVA',
+        style: TextStyle(
+          color: Color(0xFFEAF8FF),
+          fontSize: 25,
+          letterSpacing: 5,
+          fontWeight: FontWeight.w300,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    );
+
+    title.layout();
+
+    title.paint(
+      canvas,
+      Offset(
+        center.dx - title.width / 2,
+        center.dy - 17,
+      ),
+    );
+
+    // Core subtitle.
+    final subtitle = TextPainter(
+      text: TextSpan(
+        text: thinking
+            ? 'THINKING'
+            : listening
+                ? 'LISTENING'
+                : speaking
+                    ? 'SPEAKING'
+                    : 'VOICE CORE',
+        style: TextStyle(
+          color: color,
+          fontSize: 8,
+          letterSpacing: 2.5,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    );
+
+    subtitle.layout();
+
+    subtitle.paint(
+      canvas,
+      Offset(
+        center.dx - subtitle.width / 2,
+        center.dy + 15,
+      ),
+    );
   }
 
   @override
-  bool shouldRepaint(covariant NovaCorePainter oldDelegate) {
+  bool shouldRepaint(
+    covariant VoiceRingPainter oldDelegate,
+  ) {
     return oldDelegate.progress != progress ||
         oldDelegate.pulse != pulse ||
-        oldDelegate.color != color ||
-        oldDelegate.mode != mode;
+        oldDelegate.soundLevel != soundLevel ||
+        oldDelegate.mode != mode ||
+        oldDelegate.color != color;
   }
 }
 
-class BackgroundStars extends CustomPainter {
+class NovaBackgroundPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final random = math.Random(77);
 
-    for (int i = 0; i < 110; i++) {
+    for (int i = 0; i < 125; i++) {
       final x = random.nextDouble() * size.width;
       final y = random.nextDouble() * size.height;
 
       final paint = Paint()
         ..color = const Color(0xFF8ACBFF).withOpacity(
-          random.nextDouble() * 0.25,
+          random.nextDouble() * 0.22,
         );
 
       canvas.drawCircle(
@@ -1040,7 +1086,9 @@ class BackgroundStars extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant BackgroundStars oldDelegate) {
+  bool shouldRepaint(
+    covariant NovaBackgroundPainter oldDelegate,
+  ) {
     return false;
   }
 }
